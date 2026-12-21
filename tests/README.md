@@ -859,3 +859,13 @@ For cold resume require `display13_combo_phy`, `hdmi_combo_resume`,
 exercise restore order, interrupt ownership and power leases. A live hotplug
 level is an input. No test establishes monitor standby or successful link
 training on physical hardware.
+
+### JADHTH02 recovery
+
+Require jad_gpu_restore for the single-HDMI profile. Compile the board
+predicate without OS version inputs. Use the production CSB entry points
+and independently model masked writes, posting reads, donor
+ordering and forcewake clients. Check the exact engine layouts, no-op cases,
+unrelated bits, invalid reads, wrong owners and rejected profiles. The reference
+for the render masks is i915 v6.12 intel_workarounds.c Wa_1607297627 and
+intel_engine_regs.h. This CPU test cannot exercise GPU or display hardware.

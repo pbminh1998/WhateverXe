@@ -4092,6 +4092,7 @@ Display13OutputWiring XE::display13BoardWiring(IOService *provider) {
 
 
 
+static bool jadBoard;
 void XE::adlnBootstrap(IOPCIDevice *pci) {
 	pci->setProperty("N97BringupVersion", 1ULL, 32);
 	pci->setProperty("N97NativeStartAllowed", false);
@@ -4110,7 +4111,10 @@ void XE::adlnBootstrap(IOPCIDevice *pci) {
 	// Bootstrap runs before framebuffer start loads its board policy. Native
 	// GOP qualification must already use that physical port, not assume B.
     const auto board=display13BoardWiring(pci);adlnOutputWiring=board;
-    uint32_t wakeBuild[] = {3,adlpDisplaySelected,board.hdmi,board.dsi,board.panel,board.dp};
+    __atomic_store_n(&jadBoard,renderRequested && displayRequested && adlpDisplaySelected &&
+        xeProfile.family==XELP::Family::AlderLakeP &&
+        board.hdmiBWake && board.hdmi==2 && !board.dsi && !board.panel && !board.dp,__ATOMIC_RELEASE);
+    uint32_t wakeBuild[] = {4,adlpDisplaySelected,board.hdmi,board.dsi,board.panel,board.dp};
     pci->setProperty("WEXHDMIWakeBuild",wakeBuild,sizeof(wakeBuild));
     if(displayRequested && !Display13FBTopology::supportedWiring(board,xeProfile.display==XELP::Display::XeLPD,checkKernelArgument("-wex-dsi-adopt"))) {
         pci->setProperty("N97NativeRoutingUnavailable",true);return;
@@ -16857,6 +16861,8 @@ struct TGLCSBIO {
    tglHost.barSize<0x1000000 || pointerReg>tglHost.barSize-4 || modeReg>tglHost.barSize-4 || entryReg>tglHost.barSize-0x80)
    PANIC("igfx","CSB12 invalid engine/MMIO layout e=%u ptr=%x entries=%x",engine,pointerReg,entryReg);
  }
+ uint32_t jadRead(uint32_t r) {return *reinterpret_cast<volatile uint32_t *>(bar+r);}
+ void jadWrite(uint32_t r,uint32_t v) {*reinterpret_cast<volatile uint32_t *>(bar+r)=v;}
  ~TGLCSBIO() { if (awake) tglCSBForceWake[wakeVariant](owner,false,7); }
  void acquire() { if (!awake) {tglCSBForceWake[wakeVariant](owner,true,7);awake=true;} }
  uint32_t readTail() {
@@ -16885,10 +16891,63 @@ struct TGLCSBIO {
  }
 };
 
-void tglCSBInitialize(void *streamer,uint32_t flags=0) {
+// JADHTH02. Do not run on ordinary submissions, interrupts or live
+// context switches. Native reset can submit before it returns. Repair here,
+// under the existing CSB forcewake, before resetting the head and replaying.
+// See jkbuha/WhateverXe-contrib ff02b1e (lost mode on GDRST) and i915
+// Wa_1607297627 for ADL-P. No status-page replay, fabricated completions,
+// new wait loops, owner locks, or changes to the native watchdog.
+enum class JADPhase : uint32_t { Start, Wake, Reset };
+static bool jadDonor;
+static uint32_t jadStats[2][8] {};
+static void jadCount(unsigned engine,unsigned i) {
+ __atomic_fetch_add(&jadStats[engine][i],1U,__ATOMIC_RELAXED);
+}
+template <typename IO>
+static void jadRepair(IO &io,void *streamer, JADPhase phase) {
+ if (!tglCSB12Enabled || !jadDonor || !__atomic_load_n(&jadBoard,__ATOMIC_ACQUIRE) ||
+     !io.owner || io.owner!=tglHost.owner || !io.bar || tglHost.barSize<0x1000000 ||
+     io.engine>1 || io.wakeVariant>1 || !streamer || tglCSBEngines[io.engine].streamer!=streamer) return;
+ const auto e=io.engine;
+ const uint32_t base=e ? 0x1A000 : 0x2000;
+ if(io.modeReg!=base+0x29C || io.pointerReg!=base+0x3A0 || io.entryReg!=base+0x370)return;
+ jadCount(e,static_cast<unsigned>(phase));
+ // SafeForceWake's disabled path cannot establish a valid register view.
+ const unsigned policy=io.owner[0x1191]&0x18;
+ if(policy&0x10){jadCount(e,5);return;}
+ io.acquire();
+ const uint32_t ack=io.jadRead(0xD84);
+ const unsigned client=(policy&8) ? 1+io.wakeVariant : 0;
+ if(ack==UINT32_MAX || !(ack&(1U<<client))){jadCount(e,5);return;}
+ const uint32_t mode=io.jadRead(io.modeReg);
+ // The ADL-P event-wait workaround applies to the render engine only.
+ const uint32_t psmi=e ? 0 : io.jadRead(0x2050);
+ if(mode==UINT32_MAX || psmi==UINT32_MAX){jadCount(e,6);return;}
+ auto ensure=[&](uint32_t reg,uint32_t before,uint32_t mask,unsigned corrected){
+   const uint32_t missing=mask&~before;
+   if(!missing)return true;
+   io.jadWrite(reg,(missing<<16)|missing);
+   const uint32_t after=io.jadRead(reg);
+   if(after==UINT32_MAX || (after&mask)!=mask){jadCount(e,6);return false;}
+   jadCount(e,corrected);return true;
+ };
+ if(!ensure(io.modeReg,mode,8,3))return;
+ if(!e && !ensure(0x2050,psmi,0x1080,4))return;
+ jadCount(e,7);
+}
+static bool jadSerialize(void *,void *,OSSerialize *serializer) {
+ uint32_t out[18] {4,jadDonor && __atomic_load_n(&jadBoard,__ATOMIC_ACQUIRE) ? 1U:0U};
+ for(unsigned e=0;e<2;++e)for(unsigned i=0;i<8;++i)
+  out[2+8*e+i]=__atomic_load_n(&jadStats[e][i],__ATOMIC_RELAXED);
+ auto data=OSData::withBytes(out,sizeof(out));if(!data)return false;
+ const bool ok=data->serialize(serializer);data->release();return ok;
+}
+
+void tglCSBInitialize(void *streamer,uint32_t flags=0,JADPhase phase=JADPhase::Start) {
  TGLCSBIO io(streamer,flags);auto &engine=tglCSBEngines[io.engine];
  // Called before the first submission, wake reset, or GPU-reset replay. Never
  // at reset's return: that method can submit GPU work before it returns.
+ jadRepair(io,streamer,phase);
  engine.streamer=streamer;TGLCSB::initialize(engine.state,io);
  engine.modeAtInit=*reinterpret_cast<volatile uint32_t *>(io.bar+io.modeReg);
  *reinterpret_cast<uint32_t *>(io.streamer+0x1C04)=engine.state.head;
@@ -16994,6 +17053,12 @@ bool XE::installTGLCSB12(KernelPatcher &patcher,size_t index,mach_vm_address_t a
  if (ok) {
   auto data=OSSerializer::forTarget(nullptr,tglCSBSerialize);
   if (data) {root->setProperty("TGLCSB12Live",data);data->release();}
+  // Check the loaded setAsyncSliceCount operand independently.
+  const uint8_t expectedPSMI[]={0x81,0x88,0x50,0x20,0,0,0x80,0x10,0x80,0x10};
+  jadDonor=!memcmp(reinterpret_cast<void *>(address+0x258A5),expectedPSMI,sizeof(expectedPSMI));
+  if(auto stats=OSSerializer::forTarget(nullptr,jadSerialize)){
+   root->setProperty("WEXJADRecovery",stats);stats->release();
+  }
   auto modes=OSSerializer::forTarget(nullptr,tglCSBModeSerialize);
   if (modes) {root->setProperty("TGLCSBModeAtInit",modes);modes->release();}
  }
@@ -17015,9 +17080,9 @@ bool XE::wrapTGLCSBInit(void *streamer,void *owner,void *loop,void *scheduler,un
  }
  return ok;
 }
-void XE::wrapTGLCSBWake(void *streamer) { tglCSBInitialize(streamer); }
+void XE::wrapTGLCSBWake(void *streamer) { tglCSBInitialize(streamer,0,JADPhase::Wake); }
 void XE::wrapTGLCSBReset(void *streamer) {
- tglCSBInitialize(streamer);
+ tglCSBInitialize(streamer,0,JADPhase::Reset);
  FunctionCast(wrapTGLCSBReset,callbackXE->orgTGLCSBReset)(streamer);
 }
 void XE::wrapTGLCSBProcess(void *streamer,uint32_t flags) {
