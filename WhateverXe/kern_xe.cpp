@@ -94,6 +94,7 @@ void endTGLBootMode(void *path) {
 #include "kern_adls_clock.hpp"
 #include "kern_adls_boot.hpp"
 #include "kern_tgl_combo_signal.hpp"
+#include "kern_display13_combo_phy.hpp"
 #include "kern_tgl_panel_depth.hpp"
 #include "kern_xelp_panel_power.hpp"
 #include "kern_display13_panel.hpp"
@@ -11506,6 +11507,40 @@ static bool display13RetainedEngine(bool repair) {
     return Display13DBUF::retainedSlices(buffers,expected,true);
 }
 
+// Combo PHY initialization after a power loss (kern_display13_combo_phy.hpp):
+// writes only PHY_MISC and the combo PHY A/B registers that sequence programs.
+struct Display13FBComboPHYIO : Display13FBBootIO {
+ explicit Display13FBComboPHYIO(IOMemoryMap *m):Display13FBBootIO{m} {}
+ uint32_t read(uint32_t r) const {return readable(r) ? Display13FBPowerIO::read(r) : UINT32_MAX;}
+ void write(uint32_t r,uint32_t v) {
+  namespace P=Display13ComboPHY;
+  const uint32_t offsets[]={P::TxDW8Group,P::PcsDW1Group,P::CompDW1,P::CompDW9,P::CompDW10,P::CompDW8,P::CompDW0,P::ClDW5};
+  bool allowed=false;
+  for(uint32_t phy=0;phy<P::Count;++phy) {
+   if(r==P::phyMisc(phy))allowed=true;
+   for(auto o:offsets)if(r==P::base(phy)+o)allowed=true;
+  }
+  if(allowed && readable(r))*reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress()+r)=v;
+ }
+};
+// WEXDisplay13ComboPHY, after each restore that found the display powered off
+// on the selected mobile HDMI path: version 1, then per PHY (A, B): initialized before,
+// PORT_COMP_DW0 and PHY_MISC before, initialized after, PORT_COMP_DW0,
+// TX_DW8 lane 0, PCS_DW1 lane 0 and CL_DW5 after.
+static void display13ComboPHYRestore(IOMemoryMap *map,uint32_t hdmiMask) {
+ namespace P=Display13ComboPHY;
+ Display13FBComboPHYIO io{map};uint32_t record[1+8*P::Count]={1};
+ for(uint32_t phy=0;phy<P::Count;++phy) {
+  // A is B's reference. Do not touch B on an A-only route.
+  if(phy && (!(hdmiMask&2U) || !record[4]))continue;
+  auto r=record+1+8*phy;const auto b=P::base(phy);
+  r[0]=P::enabled(io,phy);r[1]=io.read(b+P::CompDW0);r[2]=io.read(P::phyMisc(phy));
+  r[3]=r[0] ? 1 : P::init(io,phy);
+  r[4]=io.read(b+P::CompDW0);r[5]=io.read(b+P::TxDW8Lane0);r[6]=io.read(b+P::PcsDW1Lane0);r[7]=io.read(b+P::ClDW5);
+ }
+ IORegistryEntry::getRegistryRoot()->setProperty("WEXDisplay13ComboPHY",record,sizeof(record));
+}
+
 // Called with the display owner lock. No framebuffer or connector owns this
 // transition. Native global wake and a transport that bypasses native wake
 // both enter here; a second caller must not reset an already running peer.
@@ -11581,6 +11616,12 @@ bool XE::restoreDisplay13ResourcesLocked(void *power,bool waking) {
                 result.status=Display13Power::Status::NotReady;
             else for(unsigned i=0;i<4;++i)
                 if(!(io.read(Display13DBUF::regs[i])&Display13DBUF::Request))c.dbuf.owned&=~(1U<<i);
+            // Mobile Display 13 only. Restore combo HDMI after power loss, with
+            // all consumers idle and shared memory restored, before engine enable.
+            const auto &outputs=callbackXE->adlnOutputWiring;
+            if(result.status==Display13Power::Status::Complete && callbackXE->adlpDisplaySelected &&
+               !outputs.dsi && (outputs.hdmi&3U))
+                display13ComboPHYRestore(c.map,outputs.hdmi&3U);
         }
     }
     if(result.status==Display13Power::Status::Complete &&

@@ -150,4 +150,4 @@ The optional MiniBook X 60 Hz panel timing also draws on the [minibookx-ctl disp
 
 Display wake rearming and GGTT restoration were informed by [jkbuha/WhateverXe](https://github.com/jkbuha/WhateverXe). The AUX brightness investigation also referenced [JulioNectar](https://github.com/JulioNectar/Hackintosh-XPS13Plus-IrisXe-Tahoe); the VESA implementation uses protocol facts from Linux DRM, without copying NootedGreen code.
 
-The HDMI changes adapt [xtadg’s 8-bit RGB EDID work](https://github.com/xtadg/WhateverXe/commit/aa9ddc27197225bcf0318b5d28228dea1f1f45b5).
+The HDMI changes adapt [xtadg’s 8-bit RGB EDID work](https://github.com/xtadg/WhateverXe/commit/aa9ddc27197225bcf0318b5d28228dea1f1f45b5) and [nickk19’s combo PHY restore](https://github.com/nickk19/WhateverXe/commit/aa13a8f8380768867ced5688e3ff728769919118).

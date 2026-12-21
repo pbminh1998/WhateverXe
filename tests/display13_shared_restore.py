@@ -62,8 +62,13 @@ template<class F>Display13Power::Result modelRestore(Display13FBBootIO&,Display1
  state.suspended=false;Display13Power::Result result;result.status=Display13Power::Status::Complete;return result;
 }
 bool modelPublish(Display13Power::NativeBridge&,void*,unsigned,void*,unsigned){return true;}
+
+unsigned phyCalls=0;
+void display13ComboPHYRestore(Map*,uint32_t mask){ assert(mask==2); ++phyCalls; }
 using mach_vm_address_t=uintptr_t;
 struct XE {
+ struct {bool dsi=false; uint32_t hdmi=2;} adlnOutputWiring;
+ bool adlpDisplaySelected=true;
  bool display13FBLifecycleHooksReady=true;uintptr_t adlnWorkLoopInGate=0,adlnWorkLoopTryClose=0,adlnWorkLoopOpen=0;
  bool restoreDisplay13ResourcesLocked(void*,bool);
  bool enableDisplay13EngineLocked(void*) {
@@ -84,7 +89,7 @@ RETAINED
 METHOD
 bool inGate(const IOWorkLoop*){return true;}bool tryGate(IOWorkLoop*){return true;}void openGate(IOWorkLoop*){}
 int main(){
- for(unsigned binding:{UINT32_MAX,0U,1U,2U})for(unsigned state=0;state<4;++state)for(bool active:{false,true}) {
+ for(unsigned binding:{UINT32_MAX,0U,1U,2U})for(unsigned state=0;state<4;++state)for(bool active:{false,true})for(unsigned route=0;route<4;++route) {
   Map map;IOWorkLoop loop;XE xe;callbackXE=&xe;
   alignas(8) uint8_t ctl[0x1c20]{},power[0x80]{};
   *reinterpret_cast<void**>(ctl+0xe00)=&loop;
@@ -106,9 +111,12 @@ int main(){
   map.regs[c.transcoders.control(pipe)/4]=active?0xc0000000:0;
   if(binding<3)map.regs[0x6B400/4]=((pipe?pipe+4:0)<<12)|(active?0x80000000:0);
   reject=state==3;enables=0;
+  xe.adlpDisplaySelected=route!=1;xe.adlnOutputWiring.dsi=binding<3;
+  xe.adlnOutputWiring.hdmi=route==2?0:route==3?8:2;phyCalls=0;
   const auto ready=xe.restoreDisplay13ResourcesLocked(power,true);
   assert(!c.bridge.bootLinkRequest && !c.bridge.bootAuxRequest);
   const bool expected=!active && state<2;
+  assert(phyCalls==unsigned(expected && binding>=3 && route==0));
   assert(ready==expected && enables==unsigned(expected) && c.restorePending==!expected);
   if(expected)assert(map.regs[0x42084/4]==0x40000123 && display13FBIRQ.powerLost && display13FBIRQ.rearmPending);
   if(active)assert(map.regs[0x42084/4]==(state==1?0x40000123:state==2?UINT32_MAX:0x123));
@@ -119,6 +127,7 @@ int main(){
   if(binding<3)map.regs[0x6B400/4]&=~0x80000000U;
   reject=false;map.regs[0x42084/4]=0x123;
   if(!ready){assert(xe.restoreDisplay13ResourcesLocked(power,false));assert(c.restoreEpoch==epoch && !c.restorePending);}
+  assert(phyCalls==unsigned(binding>=3 && route==0));
   // Ordinary peer wake with retained engine/clock is a no-op, even if the
   // GGTT register would fail readback. No shared reprogramming while live.
   map.regs[c.transcoders.control(pipe)/4]=0xc0000000;
@@ -139,6 +148,7 @@ int main(){
   dropSlice=false;assert(xe.restoreDisplay13ResourcesLocked(power,false));
   assert(slice==0xc041c000 && !map.regs[Display13DBUF::regs[1]/4] && !map.regs[Display13DBUF::regs[3]/4]);
   assert(c.restoreEpoch==epoch && enables==oldEnables && map.regs[0x42084/4]==0x123);
+  assert(phyCalls==unsigned(binding>=3 && route==0));
 
  }
  puts("PASS production shared restore: stopped consumers, preserved bits, failed GGTT readback blocks engine and retains pending");

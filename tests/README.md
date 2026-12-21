@@ -851,3 +851,6 @@ is not a full kernel startup replay.
 
 Require `hdmi_edid` and `hdmi_edid_route` to check CTA data, checksum handling,
 transport selection and EDID overrides against synthetic display inputs.
+For cold resume require `display13_combo_phy`, `hdmi_combo_resume` and
+`display13_shared_restore`. These checks exercise register ordering with
+simulated hardware and native entry points.

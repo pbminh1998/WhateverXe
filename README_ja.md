@@ -149,4 +149,4 @@ MiniBook Xの任意設定60 Hzのパネルタイミングには、[minibookx-ctl
 
 表示復帰時のIRQ再設定とGGTT復元では[jkbuha/WhateverXe](https://github.com/jkbuha/WhateverXe)を参照しました。AUX輝度制御の調査では[JulioNectar](https://github.com/JulioNectar/Hackintosh-XPS13Plus-IrisXe-Tahoe)も参照しています。VESA実装はLinux DRMのプロトコル上の事実に基づき、NootedGreenのコードはコピーしていません。
 
-HDMIの変更には、[xtadgによる8ビットRGB用EDIDの実装](https://github.com/xtadg/WhateverXe/commit/aa9ddc27197225bcf0318b5d28228dea1f1f45b5)を取り入れています。
+HDMIの変更には、[xtadgによる8ビットRGB用EDIDの実装](https://github.com/xtadg/WhateverXe/commit/aa9ddc27197225bcf0318b5d28228dea1f1f45b5)と[nickk19によるコンボPHYの復元処理](https://github.com/nickk19/WhateverXe/commit/aa13a8f8380768867ced5688e3ff728769919118)を取り入れています。
