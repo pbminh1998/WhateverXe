@@ -82,7 +82,7 @@ These settings are unnecessary at 96MB and do not increase firmware-allocated me
 ### Other settings
 
 - On a Tiger Lake machine with no internal eDP panel connected, add `-wex-no-edp` to skip polling the absent panel during startup. Use this only when the internal panel is physically absent or disconnected. External DP/HDMI outputs remain available.
-- On a JADHTH02 with only HDMI B connected, use `-wex-no-edp` only if firmware lists an absent internal panel and DisplayPort output. This board profile hides both unused outputs.
+- On a JADHTH02 with only HDMI B connected, use `-wex-no-edp` only if firmware lists an absent internal panel and DisplayPort output. This board profile hides both unused outputs. When the loaded graphics driver matches the required interfaces, the profile also routes compute work through the render engine and requests preemption off at startup. This experimental setting can reduce GPU throughput.
 - On Display 13, direct HDMI uses an 8-bit RGB display profile by default. Add `-wex-hdmi-raw-edid` to use the monitor’s original EDID. On Tiger Lake, add `-wex-hdmi-rgb8` to opt in to the 8-bit RGB profile.
 - On a Tiger Lake laptop whose internal eDP panel goes dark as macOS takes over from the boot screen, try `-wex-tgl-edp-keep`. It can keep the working firmware display mode at startup, including its lower color depth. Remove the argument to let macOS select the depth normally.
 - Add `SSDT-PNLF` for internal-display brightness control.

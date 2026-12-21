@@ -4093,6 +4093,7 @@ Display13OutputWiring XE::display13BoardWiring(IOService *provider) {
 
 
 static bool jadBoard;
+static bool jadSchedulerABI;
 void XE::adlnBootstrap(IOPCIDevice *pci) {
 	pci->setProperty("N97BringupVersion", 1ULL, 32);
 	pci->setProperty("N97NativeStartAllowed", false);
@@ -4114,7 +4115,7 @@ void XE::adlnBootstrap(IOPCIDevice *pci) {
     __atomic_store_n(&jadBoard,renderRequested && displayRequested && adlpDisplaySelected &&
         xeProfile.family==XELP::Family::AlderLakeP &&
         board.hdmiBWake && board.hdmi==2 && !board.dsi && !board.panel && !board.dp,__ATOMIC_RELEASE);
-    uint32_t wakeBuild[] = {4,adlpDisplaySelected,board.hdmi,board.dsi,board.panel,board.dp};
+    uint32_t wakeBuild[] = {5,adlpDisplaySelected,board.hdmi,board.dsi,board.panel,board.dp};
     pci->setProperty("WEXHDMIWakeBuild",wakeBuild,sizeof(wakeBuild));
     if(displayRequested && !Display13FBTopology::supportedWiring(board,xeProfile.display==XELP::Display::XeLPD,checkKernelArgument("-wex-dsi-adopt"))) {
         pci->setProperty("N97NativeRoutingUnavailable",true);return;
@@ -16082,6 +16083,59 @@ uint32_t XE::wrapTGLLaneMask(void *port) {
 	return FunctionCast(wrapTGLLaneMask, callbackXE->orgTGLLaneMask)(port);
 }
 
+// JADHTH02. Qualify both native property readers and the scheduler
+// option consumer, in addition to the existing render/CSB profile checks.
+static bool jadCheckSchedulerABI(const uint8_t *image, size_t size) {
+ const uint8_t multi[] {0x48,0x8d,0x35,0x37,0xd6,0x06,0,0x4c,0x89,0xe7,0x31,0xd2,
+                        0xe8,0x0d,0x0c,0,0,0x21,0xd8,0x48,0xc1,0xe0,0x21};
+ const uint8_t preempt[] {0x48,0x8d,0x35,0xff,0xd4,0x06,0,0x4c,0x89,0xe7,0xba,1,0,0,0,
+                          0xe8,0xce,9,0,0,0xc1,0xe0,0x1f,0x49,0x8b,0x8c,0x24,0x90,0x11,0,0};
+ const uint8_t scheduler[] {0x8b,0x86,0x90,0x11,0,0,0xc1,0xe8,0x1f,0x8d,0x34,0x85,2,0,0,0};
+ return image && size>=0x94bca+sizeof("EnablePreemption") &&
+  !memcmp(image+0x27488,multi,sizeof(multi)) && !memcmp(image+0x276c4,preempt,sizeof(preempt)) &&
+  !memcmp(image+0x37cc1,scheduler,sizeof(scheduler)) &&
+  !memcmp(image+0x94ac6,"EnableMultiContext",sizeof("EnableMultiContext")) &&
+  !memcmp(image+0x94bca,"EnablePreemption",sizeof("EnablePreemption"));
+}
+
+enum class JADScheduler : uint32_t { Outside, UnknownImage, Unsupported, Failed, Applied };
+
+// Give the native scheduler one complete dictionary before startup. On any
+// rejection keep the original WEX startup settings and leave clients alone.
+static JADScheduler jadConfigureScheduler(IOService *that,OSDictionary *copy) {
+ if (!__atomic_load_n(&jadBoard,__ATOMIC_ACQUIRE)) return JADScheduler::Outside;
+ if (!__atomic_load_n(&jadSchedulerABI,__ATOMIC_ACQUIRE)) return JADScheduler::UnknownImage;
+ const char *keys[] {"EnableMultiContext","EnablePreemption"};
+ for (unsigned i=0;i<2;i++) {
+  auto value=OSDynamicCast(OSNumber,copy->getObject(keys[i]));
+  if (that->getProperty(keys[i]) || !value || value->unsigned64BitValue()>1)
+   return JADScheduler::Unsupported;
+ }
+ auto trial=OSDictionary::withDictionary(copy);
+ if (!trial) return JADScheduler::Failed;
+ auto zero=OSNumber::withNumber(static_cast<uint64_t>(0),32);
+ const bool applied=zero && trial->setObject(keys[0],zero) && trial->setObject(keys[1],zero) &&
+  that->setProperty("Development",trial);
+ if (zero) zero->release();
+ trial->release();
+ return applied ? JADScheduler::Applied : JADScheduler::Failed;
+}
+
+static void jadReportScheduler(IOService *that,JADScheduler policy,bool started) {
+ if (policy==JADScheduler::Outside) return;
+ // Record what populateAccelConfig consumed, separately from the request.
+ uint32_t words[7] {5,static_cast<uint32_t>(policy),started ? 1U : 0U,~0U,~0U,~0U,~0U};
+ if (started && policy==JADScheduler::Applied) {
+  uint64_t flags;
+  memcpy(&flags,reinterpret_cast<const uint8_t *>(that)+0x1190,sizeof(flags));
+  words[3]=(flags>>33)&1;
+  words[4]=(flags>>31)&1;
+  words[5]=(flags>>23)&7;
+  words[6]=(flags>>11)&1;
+ }
+ IORegistryEntry::getRegistryRoot()->setProperty("WEXJADScheduler",words,sizeof(words));
+}
+
 bool XE::wrapTGLAcceleratorStart(IOService *that, IOService *provider) {
  if((callbackXE->tglGT2Detected && !callbackXE->tglGT2Ready) ||
     (callbackXE->display12SmallGTDetected && !callbackXE->display12SmallGTReady) ||
@@ -16104,6 +16158,7 @@ bool XE::wrapTGLAcceleratorStart(IOService *that, IOService *provider) {
  }
  tglRecordStartOrder(5,that);
 	if (!callbackXE->tglAcceleratorReady) return false;
+	JADScheduler jadPolicy=JADScheduler::Outside;
 	if (callbackXE->adlnDetected) {
 		auto pci=OSDynamicCast(IOPCIDevice,provider);
 		if (!callbackXE->adlnNativeReady || !pci || !xelpDisplay13RenderDevice(pci)) return false;
@@ -16143,7 +16198,9 @@ bool XE::wrapTGLAcceleratorStart(IOService *that, IOService *provider) {
 			if (!num) {copy->release();return false;}
 			copy->setObject(keys[i],num);num->release();
 		}
-		that->setProperty("Development",copy);copy->release();
+		jadPolicy=jadConfigureScheduler(that,copy);
+		if (jadPolicy!=JADScheduler::Applied) that->setProperty("Development",copy);
+		copy->release();
 		pci->setProperty("N97NativeStartAllowed",true);
 	}
 	// The current kernel personality uses 0x1080040, rejected by AppleGVA before
@@ -16185,6 +16242,7 @@ bool XE::wrapTGLAcceleratorStart(IOService *that, IOService *provider) {
 	tglObserveAccelerator(that, 2, false, 0, reinterpret_cast<uintptr_t>(provider));
 	SYSLOG("igfx", "TGL accelerator start entered");
 	bool result = FunctionCast(wrapTGLAcceleratorStart, callbackXE->orgTGLAcceleratorStart)(that, provider);
+	jadReportScheduler(that,jadPolicy,result);
 	if (result) IORegistryEntry::getRegistryRoot()->setProperty("TGLIOSurfaceCCSAtStart",
 		*reinterpret_cast<uint8_t *>(reinterpret_cast<uint8_t *>(that)+0x1474),32);
 	if (tglHost.owner==that) {
@@ -17056,6 +17114,8 @@ bool XE::installTGLCSB12(KernelPatcher &patcher,size_t index,mach_vm_address_t a
   // Check the loaded setAsyncSliceCount operand independently.
   const uint8_t expectedPSMI[]={0x81,0x88,0x50,0x20,0,0,0x80,0x10,0x80,0x10};
   jadDonor=!memcmp(reinterpret_cast<void *>(address+0x258A5),expectedPSMI,sizeof(expectedPSMI));
+  __atomic_store_n(&jadSchedulerABI,jadDonor &&
+   jadCheckSchedulerABI(reinterpret_cast<const uint8_t *>(address),size),__ATOMIC_RELEASE);
   if(auto stats=OSSerializer::forTarget(nullptr,jadSerialize)){
    root->setProperty("WEXJADRecovery",stats);stats->release();
   }

@@ -869,3 +869,17 @@ ordering and forcewake clients. Check the exact engine layouts, no-op cases,
 unrelated bits, invalid reads, wrong owners and rejected profiles. The reference
 for the render masks is i915 v6.12 intel_workarounds.c Wa_1607297627 and
 intel_engine_regs.h. This CPU test cannot exercise GPU or display hardware.
+
+### Single-HDMI scheduler policy
+
+Require jad_scheduler together with jad_gpu_restore, accelerator_resources,
+adls_boot_runtime, boot_arguments, tgl_start_order and hdmi_b_wake. The physical
+profile producer is exercised in jad_gpu_restore. The scheduler test replays
+the image predicate, startup dictionary edits, release, and post-start report
+against modeled registry and native boundaries. It checks alternate profiles,
+truncated and altered inputs, invalid types, allocation and publication failures,
+untouched settings and all four flag combinations. The independent reference
+is the driver’s IntelAccelerator::populateAccelConfig and IGScheduler5 startup.
+JAD_TGL_IMAGE optionally points to the original matching x86_64 image for
+qualification instead of synthetic input. Native dispatch, GPU jobs, service
+lifecycle, display standby and sleep require hardware validation.
