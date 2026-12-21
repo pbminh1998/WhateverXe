@@ -423,6 +423,39 @@ template<class IO> Status parkStoppedPipe(IO &io,State &s,unsigned pipe,unsigned
     if(!consumersStopped(io,1U<<pipe,s.transcoders))return fail(io,s,Status::Topology);
     s.active&=~(1U<<pipe);return Status::Complete;
 }
+// HDMI B can be probed before the first display pipe runs. On this board
+// the full IRQ restore waits for a running pipe, but the native port probe
+// needs the PCH detector first. Restore only the previously owned B pin and
+// its interrupt route, leaving both masters and all pipe banks untouched.
+// Caller holds the native IRQ lock and has verified the cold restore owner.
+template<class IO> Status primeHDMIB(IO &io,const State &s,uint32_t admitted,uint32_t (&r)[16]) {
+    constexpr uint32_t live=0xC4000,imr=0xC4004,ier=0xC400C,mask=1U<<17,detector=1U<<7;
+    if(!s.begun || s.faulted || s.enabled || s.ports!=2 || s.typeC || s.transcoders.dsi0Pipe!=UINT32_MAX ||
+       pchOwned(s)!=mask || (s.excludedPCH&mask) || !admitted || (admitted&~7U))return Status::Unavailable;
+    const uint32_t regs[]={Driver,Master,live,imr,ier,DDIControl};
+    for(auto reg:regs)if(!io.readable(reg))return Status::Unavailable;
+    r[3]=io.read(Driver);
+    if(r[3]==UINT32_MAX || (r[3]&3)!=3)return Status::Power;
+    r[4]=io.read(Master);
+    if(r[4]==UINT32_MAX || (r[4]&Enable))return Status::Unavailable;
+    if(!deferRearm(io,s,admitted) || !consumersStopped(io,7,s.transcoders))return Status::Topology;
+    const auto ctl=r[5]=io.read(DDIControl),en=r[6]=io.read(ier),blocked=r[7]=io.read(imr);
+    r[8]=io.read(live);
+    if(ctl==UINT32_MAX || en==UINT32_MAX || r[8]==UINT32_MAX)return Status::Readback;
+    if((en&~blocked)&~mask)return Status::ForeignIRQ;
+    // Status fields are write-one-to-clear. Preserve all pending pulses.
+    // No write to the PCH pending register and no fabricated HPD level.
+    if(!(ctl&detector)){io.write(DDIControl,(ctl&~0x3333U)|detector);r[13]|=1;}
+    r[9]=io.read(DDIControl);
+    if(r[9]==UINT32_MAX || !(r[9]&detector))return Status::Readback;
+    if(!(en&mask)){io.write(ier,en|mask);r[13]|=2;}
+    r[10]=io.read(ier);
+    if(r[10]==UINT32_MAX || !(r[10]&mask))return Status::Readback;
+    if(blocked&mask){io.write(imr,blocked&~mask);r[13]|=4;}
+    r[11]=io.read(imr);r[12]=io.read(live);
+    if((r[11]&mask) || r[12]==UINT32_MAX)return Status::Readback;
+    return Status::Complete;
+}
 // Caller has masked the master, drained native handlers and stopped all
 // consumers. PW1 remains powered for the PCH HDMI hotplug bank. Keep pending
 // HPD status: it may already contain the reconnect edge.

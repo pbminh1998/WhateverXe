@@ -84,6 +84,8 @@ static uint32_t nativeProbe(OSObject *p){
     ++nativeProbes;const auto result=XE::wrapDisplay13ProbeMode(p);
     return field<uint32_t>(p,0x554)=result?2:0;
 }
+
+static void display13HDMIBWakeArm(void*,uint32_t,bool){assert(false);} // unrelated route
 // PROBE_METHODS
 #undef IORegistryEntry
 int main(int argc,char **argv) {

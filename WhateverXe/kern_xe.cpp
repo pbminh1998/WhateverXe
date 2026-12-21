@@ -4070,6 +4070,8 @@ Display13OutputWiring XE::display13BoardWiring(IOService *provider) {
         board=XELP::VBT::selectHDMI(true,wiring?wiring->getBytesNoCopy():nullptr,
             wiring?wiring->getLength():0,firmwarePorts,3);
     }
+    if(!property && adlpDisplaySelected && checkKernelArgument("-wex-no-edp") &&
+       !checkKernelArgument("-wex-dsi-adopt"))board.selectJADHTH02HDMI();
     if(checkKernelArgument("-wex-dsi-adopt")) {
         // The old HDMI experiment tears down the firmware DSI link. Never
         // combine that handoff with adoption, or replace an existing A route.
@@ -4108,6 +4110,8 @@ void XE::adlnBootstrap(IOPCIDevice *pci) {
 	// Bootstrap runs before framebuffer start loads its board policy. Native
 	// GOP qualification must already use that physical port, not assume B.
     const auto board=display13BoardWiring(pci);adlnOutputWiring=board;
+    uint32_t wakeBuild[] = {3,adlpDisplaySelected,board.hdmi,board.dsi,board.panel,board.dp};
+    pci->setProperty("WEXHDMIWakeBuild",wakeBuild,sizeof(wakeBuild));
     if(displayRequested && !Display13FBTopology::supportedWiring(board,xeProfile.display==XELP::Display::XeLPD,checkKernelArgument("-wex-dsi-adopt"))) {
         pci->setProperty("N97NativeRoutingUnavailable",true);return;
     }
@@ -5120,6 +5124,24 @@ struct Display13FBIRQIO {
 };
 static bool adlnIRQOwner(IOService *controller) {
 	return controller && controller==__atomic_load_n(&display13FBIRQ.controller,__ATOMIC_ACQUIRE);
+}
+// Called at shared resume and again before the first native HDMI B probe.
+// No sleeps or registry calls inside the IRQ lock. This is intentionally
+// independent of full IRQ enable, which still requires a real active pipe.
+static void display13HDMIBWakeArm(void *owner,uint32_t token,bool probe) {
+    auto controller=static_cast<IOService *>(owner);
+    auto &irq=display13FBIRQ;
+    if(!adlnIRQOwner(controller) || !irq.lock || !irq.base)return;
+    uint32_t r[16]={3,token};
+    const auto saved=IOSimpleLockLockDisableInterrupt(irq.lock);
+    const bool pending=irq.powerLost;
+    if(pending && !irq.quiescing && !irq.blockedPipes && !irq.scopes.display) {
+        Display13FBIRQIO io{irq.base};
+        r[2]=static_cast<uint32_t>(Display13FBIRQ::primeHDMIB(io,irq.state,irq.admittedPipes,r));
+    }
+    r[14]=irq.state.enabled;r[15]=irq.state.active;
+    IOSimpleLockUnlockEnableInterrupt(irq.lock,saved);
+    if(pending)IORegistryEntry::getRegistryRoot()->setProperty(probe ? "WEXHDMIWakeAtProbe" : "WEXHDMIWakeDetect",r,sizeof(r));
 }
 // Called with the native controller IRQ simple lock held, including by the
 // original ProcessInterrupt. Mirror the real bank values used by its VBL ABI.
@@ -7189,9 +7211,13 @@ uint32_t XE::wrapAlderLakeNPortState(OSObject *port) {
             Display13FBMemory::field<uint32_t>(port,0x550),Display13FBMemory::field<uint32_t>(port,0x554),0,0,0};
         auto root=IORegistryEntry::getRegistryRoot();
         root->setProperty("N97FBPortProbeEntry",r,sizeof(r));
+        if(config[0]==1 && s->adlnOutputWiring.hdmiBWake)
+            display13HDMIBWakeArm(s->adlnTopologyController,call,true);
         const auto result=FunctionCast(wrapAlderLakeNPortState,s->orgAlderLakeNPortState)(port); // Real selected HPD/EDID path.
         r[7]=result;r[8]=Display13FBMemory::field<uint32_t>(port,0x550);r[9]=Display13FBMemory::field<uint32_t>(port,0x554);
         root->setProperty("N97FBPortProbeLast",r,sizeof(r));
+        if(config[0]==1 && s->adlnOutputWiring.hdmiBWake)
+            root->setProperty("WEXHDMIWakeProbe",r,sizeof(r));
         if(call<=16) {char key[40];snprintf(key,sizeof(key),"N97FBPortProbeFirst%u",call);root->setProperty(key,r,sizeof(r));}
         return result;
     }
@@ -9247,6 +9273,11 @@ uint32_t XE::wrapAlderLakeNPortDDC(OSObject *port,uint32_t block,uint8_t *data,b
     if(hdmiSanitize && (block==1 || block==2)) {
         uint64_t h[6] {1,block,config ? config[0] : 9,rawSum,HDMIEDID::checksum(data),modified};
         root->setProperty(block==1 ? "WEXDisplay13HDMIEDIDBase" : "WEXDisplay13HDMIEDIDExtension",h,sizeof(h));
+        if(block==1 && config && config[0]==1) {
+            static uint32_t reads {};
+            uint32_t value=__sync_add_and_fetch(&reads,1);
+            root->setProperty("WEXHDMIWakeEDIDReads",&value,sizeof(value));
+        }
     }
     if(selected) {
         if(!result && data && (block==1 || block==2)) {
@@ -11629,6 +11660,16 @@ bool XE::restoreDisplay13ResourcesLocked(void *power,bool waking) {
     cold[6]=static_cast<uint32_t>(result.status);cold[7]=c.bridge.state.deferredTC;
     const bool ready=result.status==Display13Power::Status::Complete &&
         ((c.engineEnabled && !c.restorePending && !c.clockStopped) || enableDisplay13EngineLocked(power));
+    if(ready && c.restorePending && c.bridge.hdmiBWake) {
+        Display13FBPowerIO powerIO{c.map};
+        auto &s=c.bridge.state;
+        const uint32_t before=powerIO.read(Display13Power::Driver);
+        const bool counted=c.bridge.retainHDMIHotplug(powerIO);
+        if(!s.faulted)display13HDMIBWakeArm(c.controller,c.restoreEpoch,false);
+        uint32_t evidence[]={3,c.restoreEpoch,counted,before,powerIO.read(Display13Power::Driver),
+                             s.refs[0],s.owned,s.borrowed,s.faulted};
+        IORegistryEntry::getRegistryRoot()->setProperty("WEXHDMIWakePW1",evidence,sizeof(evidence));
+    }
     if(ready)c.restorePending=false;
     else if(result.status==Display13Power::Status::Complete)result.status=Display13Power::Status::NotReady;
     // A read/preflight rejection retains the pending generation. Partial
@@ -11999,6 +12040,7 @@ void XE::wrapAlderLakeNPowerInit(void *power,void *controller) {
             }
 			if(boot) {
                 result=c.bridge.begin(io,bootPort,callbackXE->adlnOutputWiring.selected());
+                c.bridge.hdmiBWake=callbackXE->adlnOutputWiring.hdmiBWake && bootPort==1 && !dpBoot;
                 if(result.status==Display13Power::Status::Complete){c.bootDP=dpBoot;c.bootPanel=(callbackXE->adlnOutputWiring.panel&(1U<<bootPort))!=0;}
             }
 			else {result.status=Display13Power::Status::InvalidDomains;adlnFault(c.bridge.state.faulted,__LINE__);}

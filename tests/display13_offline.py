@@ -15,7 +15,9 @@ constexpr uint32_t kIOReturnSuccess=0;
 struct OSObject { alignas(8) unsigned char bytes[0x580]{}; OSObject *getMetaClass(){return this;}unsigned getClassSize(){return sizeof(bytes);} };
 struct IORegistryEntry {static IORegistryEntry *getRegistryRoot(){static IORegistryEntry r;return &r;}void setProperty(const char *,bool){}void setProperty(const char *,const void *,unsigned){}};
 namespace Display13FBMemory {template<class T>T &field(void *p,unsigned off){return *reinterpret_cast<T*>((char*)p+off);}}
-struct Wiring {unsigned dsi=0;unsigned selected(){return 8;}};
+
+static void display13HDMIBWakeArm(void*,uint32_t,bool){assert(false);} // unrelated route
+struct Wiring {bool hdmiBWake=false;unsigned dsi=0;unsigned selected(){return 8;}};
 namespace Display13FBTopology {constexpr unsigned Ports=9;bool selected(void *p,uint32_t *c,Wiring){return c==(uint32_t*)p;}bool bound(void *,uint32_t *,unsigned){return false;}}
 static bool display13Offline;static unsigned calls,binds;
 uint32_t native(OSObject *){++calls;return 1;}

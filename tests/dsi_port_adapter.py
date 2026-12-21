@@ -64,6 +64,8 @@ struct XE {
 } xe,*callbackXE=&xe;
 bool display13Offline=false;
 #define FunctionCast(f,p) reinterpret_cast<decltype(&f)>(p)
+static void display13HDMIBWakeArm(void*,uint32_t,bool){assert(false);} // unrelated route
+
 FUNCTIONS
 void noReset(void *){assert(false && "DSI must not call native reset");}
 int main(int argc,char **argv){

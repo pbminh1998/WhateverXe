@@ -25,6 +25,8 @@ struct Map {std::vector<uint32_t> regs=std::vector<uint32_t>(0x400000);uintptr_t
 bool reject=false;unsigned enables=0;
 struct Display13FBBootIO {
  Map *map;bool readable(uint32_t r){return r<0x1000000;}
+ void delayUs(unsigned){assert(false);}
+ void write(uint32_t,uint32_t){assert(false);}
  uint32_t read(uint32_t r){return reject && r==0x42084 ? map->regs[r/4]&~(1U<<30):map->regs[r/4];}
 };
 using Display13FBPowerIO=Display13FBBootIO;
@@ -63,6 +65,7 @@ template<class F>Display13Power::Result modelRestore(Display13FBBootIO&,Display1
 }
 bool modelPublish(Display13Power::NativeBridge&,void*,unsigned,void*,unsigned){return true;}
 
+static void display13HDMIBWakeArm(void*,uint32_t,bool){assert(false);} // unrelated route
 unsigned phyCalls=0;
 void display13ComboPHYRestore(Map*,uint32_t mask){ assert(mask==2); ++phyCalls; }
 using mach_vm_address_t=uintptr_t;

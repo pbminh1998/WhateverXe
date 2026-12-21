@@ -13,8 +13,8 @@ code=r'''
 #include "kern_display13_firmware.hpp"
 #include "kern_display13_fb_topology.hpp"
 #include "kern_alderlake_s.hpp"
-bool adopt=false,hdmiTrial=false;
-bool checkKernelArgument(const char *s){return !strcmp(s,"-wex-dsi-adopt")?adopt:!strcmp(s,"-wex-dsi-hdmi-test")?hdmiTrial:false;}
+bool adopt=false,hdmiTrial=false,hdmiOnly=false;
+bool checkKernelArgument(const char *s){return !strcmp(s,"-wex-no-edp")?hdmiOnly:!strcmp(s,"-wex-dsi-adopt")?adopt:!strcmp(s,"-wex-dsi-hdmi-test")?hdmiTrial:false;}
 struct OSData {void *data=nullptr;unsigned bytes=0;void *getBytesNoCopy(){return data;}unsigned getLength(){return bytes;}};
 #define OSDynamicCast(T,p) static_cast<T *>(p)
 struct IOService {OSData *property=nullptr;OSData *getProperty(const char *){return property;}};
@@ -81,6 +81,24 @@ int main(){
   assert(seen.legacy==(1U<<ddi));
   assert(Display13FBTopology::bootDDI(dp.adlnOutputWiring,0x82000000|((ddi+1)<<27))==~0U); // DP GOP stays unqualified.
   dp.firmwarePorts.port[ddi].aux=0x40;assert(!dp.display13BoardWiring(&pci).dp);
+ }
+ // Reproduce the reported 0x13 route, both fixed and DP-alt DDI4.
+ for(unsigned alt:{0U,1U})for(unsigned pin:{1U,2U}) {
+  XE j;auto &v=j.firmwarePorts;v.status=XELP::VBT::Status::Valid;v.present=0x13;
+  v.panel.valid=v.panel.backlightValid=v.panel.pwmPresent=true;
+  v.panel.ddi=0;v.panel.backlightType=2;
+  v.port[0].type=0x1004;v.port[0].dvo=10;v.port[0].aux=0x40;
+  v.port[1].type=0x12;v.port[1].ddc=pin;
+  v.port[4].type=alt?4:0x14;v.port[4].aux=0x70;v.port[4].capabilities=alt;
+  auto stock=j.display13BoardWiring(&pci);assert(stock.selected()==0x13 && !stock.hdmiBWake);
+  hdmiOnly=true;
+  auto w=j.display13BoardWiring(&pci);assert(w.described() && w.hdmiBWake && w.hdmi==2 && w.ddc[1]==pin);
+  assert(w.selected()==2 && !w.panel && !w.dp && !w.typeC && Display13FBTopology::singleDDI(w)==1);
+  assert(Display13FBTopology::bootDDI(w,0x90000000)==1 && Display13FBTopology::bootDDI(w,0x88000000)==~0U);
+  j.adlnOutputWiring=w;assert(j.xelpBindProbe((void*)1) && seen.combo==2 && !seen.legacy && !seen.typeC);
+  v.present=3;auto other=j.display13BoardWiring(&pci);assert(!other.hdmiBWake && other.panel==1);
+  v.present=0x13;j.adlpDisplaySelected=false;assert(!j.display13BoardWiring(&pci).hdmiBWake);
+  hdmiOnly=false;
  }
  unsigned cases=0;
  for(unsigned identity : {0x46A68086U,0x46D18086U})

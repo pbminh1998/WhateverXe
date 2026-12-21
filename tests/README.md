@@ -847,10 +847,15 @@ the modeled sink. `profile_admission` and `framebuffer_common[_native]` separate
 protect Display12 backend selection and installation dispatch; their combination
 is not a full kernel startup replay.
 
-### Direct HDMI
+### Direct HDMI and single-output wake
 
-Require `hdmi_edid` and `hdmi_edid_route` to check CTA data, checksum handling,
-transport selection and EDID overrides against synthetic display inputs.
-For cold resume require `display13_combo_phy`, `hdmi_combo_resume` and
-`display13_shared_restore`. These checks exercise register ordering with
-simulated hardware and native entry points.
+Require `hdmi_edid`, `hdmi_edid_route` and `adlp_fb_candidate` for CTA data,
+checksum handling, transport selection and the firmware wiring override.
+The single-HDMI cases exercise fixed DP and DP Alt Mode firmware entries,
+with and without the explicit panel override. Preserve the original DDC pin.
+For cold resume require `display13_combo_phy`, `hdmi_combo_resume`,
+`display13_shared_restore`, `display13_power_bridge`, `display13_fb_irq` and
+`hdmi_b_wake`. These checks use synthetic registers and native boundaries to
+exercise restore order, interrupt ownership and power leases. A live hotplug
+level is an input. No test establishes monitor standby or successful link
+training on physical hardware.

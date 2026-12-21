@@ -4,6 +4,7 @@
 #include <vector>
 #include <cstring>
 #include "kern_display13_power_bridge.hpp"
+#include "kern_display13_fb_irq.hpp"
 #include "kern_display13_output_wiring.hpp"
 using namespace Display13Power;
 struct IO {
@@ -30,7 +31,50 @@ static void slots(const NativeBridge &b, uint32_t a,uint32_t two,uint32_t three,
     assert(b.nativeRefs(0)==1 && b.nativeRefs(1)==a && b.nativeRefs(2)==two &&
         b.nativeRefs(3)==three && b.nativeRefs(4)==four);
 }
+namespace IRQ=Display13FBIRQ;
+struct IRQIO {
+    IO &io;
+    uint32_t master=0;
+    bool readable(uint32_t r){return r==IRQ::Master;}
+    uint32_t read(uint32_t r) {
+        if(r==IRQ::Master)return master;
+        if(r==IRQ::Driver)return io.read(r);
+        if(r==IRQ::DDIControl)return 0x80;
+        if(r==0xC400C)return 1U<<17;
+        assert(r==0xC4004);return 0;
+    }
+    void write(uint32_t r,uint32_t v){assert(r==IRQ::Master);master=v;}
+};
 int main() {
+    // Simulate the observed sequence: borrowed PW1 collapses in S3,
+    // becomes owned during resume, then the last native display client exits.
+    for(bool policy:{false,true}) {
+        IO io;NativeBridge b;assert(ok(b.begin(io)) && ok(b.adoptBootPath(1,0,1)));
+        b.hdmiBWake=policy;
+        assert(!b.retainHDMIHotplug(io)); // original firmware request remains untouched
+        for(unsigned cycle=0;cycle<4;++cycle) {
+            assert(ok(b.suspend(io)) && b.state.suspended);
+            assert(!b.retainHDMIHotplug(io));
+            if(cycle)assert(io.regs[Driver]==0 && io.regs[DDI]==0 && !b.state.owned);
+            io.regs[Driver]=io.regs[DDI]=0;
+            assert(ok(restore(io,b.state)) && !b.state.suspended);
+            const auto before=io.writes.size();
+            assert(b.retainHDMIHotplug(io)==policy && b.retainHDMIHotplug(io)==policy);
+            assert(b.state.refs[0]==2U+policy && io.writes.size()==before);
+            slots(b,1,0,0,0);
+            assert(ok(b.putDDI(io,1)) && ok(b.putPG(io,1)));
+            slots(b,0,0,0,0);
+            assert(b.state.refs[0]==unsigned(policy) && !io.regs[DDI] && io.regs[Driver]==(policy?3U:0U));
+            IRQIO irq{io};IRQ::State state;state.begun=true;state.ports=2;
+            auto status=IRQ::hotplugOnly(irq,state,true);
+            assert(status==(policy?IRQ::Status::Complete:IRQ::Status::Power));
+            assert(state.enabled==policy && !state.active);
+            assert(ok(b.getPG(io,1)) && ok(b.getDDI(io,1)) && b.outputHeld(io,1,0));
+        }
+        assert(ok(b.suspend(io)) && io.regs[Driver]==0);
+    }
+    puts("PASS simulated HDMI B PW1 release: power error without hold, HPD complete with hold, four suspend cycles");
+
     { IO io;NativeBridge b;assert(ok(b.begin(io)) && ok(b.adoptBootPath(1,0,1)));
       assert(b.pipeHeld(io,0) && b.outputHeld(io,1,0));
       assert(ok(b.putDDI(io,1)) && b.pipeHeld(io,0) && !b.outputHeld(io,1,0));

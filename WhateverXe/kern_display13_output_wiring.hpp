@@ -9,6 +9,14 @@ struct Display13OutputWiring {
     // panel is eDP. DSI uses the donor's panel object shape, never its AUX,
     // training or HPD protocol. Initially only DSI0 on physical PHY A exists.
     uint32_t hdmi {},ddc[Ports] {},dp {},panel {},typeC {},dsi {};bool valid {};
+    // Private JADHTH02 test: eDP A and DP on DDI 4 are advertised but
+    // physically absent. Keep the firmware's real DDC pin and HDMI B record.
+    bool hdmiBWake {};
+    void selectJADHTH02HDMI() {
+        if(!described() || hdmi!=2 || panel!=1 || dp!=0x10 || dsi)return;
+        dp=panel=typeC=0;
+        hdmiBWake=true;
+    }
     Display13OutputWiring()=default;
     Display13OutputWiring(const TGLHDMIWiring &w):hdmi(w.hdmi),valid(w.valid) {
         for(unsigned d=0;d<3;++d)ddc[d]=w.ddc[d];

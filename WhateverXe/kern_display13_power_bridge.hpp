@@ -48,6 +48,25 @@ struct NativeBridge {
     // lease returns them. Suspend alone must not cut the cold block.
     bool bootLinkRequest {}, bootAuxRequest {};
 
+    // The HDMI hotplug bank needs PW1 even between native clients. At boot
+    // the firmware supplies its request. After a cold restore it can be both
+    // historically borrowed and newly driver-owned. Retain one normal,
+    // controller-lifetime PW1 lease, never a pipe/DDI/clock or a native PG.
+    // suspend() still removes driver requests and restore() replays this
+    // counted lease. Do not touch a lost, failed or unconfirmed well.
+    Lease hdmiHotplug;
+    bool hdmiBWake {};
+    template<class IO> bool retainHDMIHotplug(IO &io) {
+        constexpr auto pw1=bit(Domain::PW1);
+        if(!hdmiBWake || !begun || !bootAdopted || bootPort!=1 || selectedPorts!=2 ||
+           !(state.borrowed&pw1) || !held(io,state,pw1))return false;
+        if(hdmiHotplug.owner)return hdmiHotplug.owner==&state && hdmiHotplug.domains==pw1;
+        if(!(state.owned&pw1) || state.refs[0]==UINT32_MAX)return false;
+        // Under the display owner lock. A live, referenced PW1 can be
+        // acquired with no new MMIO write or change in register ownership.
+        return acquire(io,state,hdmiHotplug,pw1).status==Status::Complete;
+    }
+
     // Preserve the native 5-slot accounting ABI: slot0 is always-on; the
     // other slots represent hierarchical *native scopes*. Hardware requests
     // and the independent PW_A/B/C refcounts live in state, never these slots.
