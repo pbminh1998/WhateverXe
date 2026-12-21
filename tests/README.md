@@ -846,3 +846,8 @@ boundary. The existing Display13 PWM branch also makes no AUX calls and preserve
 the modeled sink. `profile_admission` and `framebuffer_common[_native]` separately
 protect Display12 backend selection and installation dispatch; their combination
 is not a full kernel startup replay.
+
+### Direct HDMI
+
+Require `hdmi_edid` and `hdmi_edid_route` to check CTA data, checksum handling,
+transport selection and EDID overrides against synthetic display inputs.

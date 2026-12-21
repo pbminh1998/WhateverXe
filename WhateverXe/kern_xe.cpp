@@ -48,8 +48,11 @@
 #include "kern_display13_handoff.hpp"
 #include "kern_edp_training_rate.hpp"
 #include "kern_tgl_edp_handoff.hpp"
+#include "kern_hdmi_edid.hpp"
 
 namespace {
+bool display13HDMIRawEDID = false;
+bool tglHDMIRGB8EDID = false;
 enum TGLBootPhase : unsigned { Unseen, Available, Checking, Retained, Finished };
 struct TGLBootPanel {
     Display13Handoff::Stream firmware {};
@@ -7968,6 +7971,7 @@ bool XE::processDisplay13FramebufferOutput(KernelPatcher &patcher,size_t index,m
     // CPU-only request/result observation. The short trampoline ends before
     // the RIP-relative donor counter; no extra GMBUS2/INUSE read is added.
     adlnGMBusFunction=bus;
+    display13HDMIRawEDID=checkKernelArgument("-wex-hdmi-raw-edid");
     KernelPatcher::RouteRequest routes[] {
         {"__ZN31AppleIntelFramebufferController16hwDoGMBusRequestEjjP12IOI2CRequest",wrapDisplay13GMBus,orgDisplay13GMBus},
         {"__ZN31AppleIntelRegisterAccessManager14ReadRegister32Em",wrapDisplay13GMBusRead,orgDisplay13GMBusRead},
@@ -9236,6 +9240,13 @@ uint32_t XE::wrapAlderLakeNPortDDC(OSObject *port,uint32_t block,uint8_t *data,b
     auto root=IORegistryEntry::getRegistryRoot();if(selected)root->setProperty("N97FBPortDDCEntry",r,sizeof(r));
     const auto result=FunctionCast(wrapAlderLakeNPortDDC,callbackXE->orgAlderLakeNPortDDC)(port,block,data,force);r[3]=result;
     cachePanelDepth(port,block,data,result);
+    const bool hdmiSanitize=!result && data && !display13HDMIRawEDID && display13HDMIPort(port);
+    const uint8_t rawSum=hdmiSanitize ? HDMIEDID::checksum(data) : 0;
+    const bool modified=hdmiSanitize && HDMIEDID::sanitizeBlock(block,data,128);
+    if(hdmiSanitize && (block==1 || block==2)) {
+        uint64_t h[6] {1,block,config ? config[0] : 9,rawSum,HDMIEDID::checksum(data),modified};
+        root->setProperty(block==1 ? "WEXDisplay13HDMIEDIDBase" : "WEXDisplay13HDMIEDIDExtension",h,sizeof(h));
+    }
     if(selected) {
         if(!result && data && (block==1 || block==2)) {
             uint32_t sum=0;for(unsigned i=0;i<128;++i)sum+=data[i];r[4]=sum&255;
@@ -14368,6 +14379,7 @@ bool XE::processKextFull(KernelPatcher &patcher, size_t index, mach_vm_address_t
 				patcher.clearError();
 			}
 			{
+				tglHDMIRGB8EDID = checkKernelArgument("-wex-hdmi-rgb8");
 				KernelPatcher::RouteRequest observe("__ZN14AppleIntelPort11getDDCBlockEjPhb", wrapTGLPortDDC, orgTGLPortDDC);
 				const bool routed = patcher.routeMultiple(index, &observe, 1, address, size);
 				IORegistryEntry::getRegistryRoot()->setProperty("TGLWEGRoutePortDDC", routed);
@@ -19560,6 +19572,13 @@ uint32_t XE::wrapTGLPortDDC(void *port, uint32_t block, uint8_t *data, bool forc
 	const auto r = FunctionCast(wrapTGLPortDDC, callbackXE->orgTGLPortDDC)(port, block, data, force);
 	tglTrace(1, id, true, block, force, r, 0);
 	cachePanelDepth(port,block,data,r);
+	if (!r && data && tglHDMIRGB8EDID && cfg && cfg[2] == 2) {
+		const bool modified = HDMIEDID::sanitizeBlock(block, data, 128);
+		if (block == 1 || block == 2) {
+			uint64_t h[4] {1, block, id, modified};
+			IORegistryEntry::getRegistryRoot()->setProperty(block == 1 ? "TGLHDMIEDIDBase" : "TGLHDMIEDIDExtension", h, sizeof(h));
+		}
+	}
 	if (r == 0 && data && (block == 1 || block == 2)) {
 		char key[40]; snprintf(key, sizeof(key), "TGLWEGPort%uDDC%s", id, block == 1 ? "Base" : "Extension");
 		IORegistryEntry::getRegistryRoot()->setProperty(key, data, 128);

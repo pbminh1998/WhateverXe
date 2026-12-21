@@ -82,6 +82,7 @@ BIOS/UEFIで設定できる場合は、**DVMT Pre-Allocatedを96MB**にします
 ### その他の設定
 
 - 内蔵eDPパネルが接続されていないTiger Lake機では、`-wex-no-edp` を追加すると起動時の不在パネルへの応答待ちを省略できます。内蔵パネルが物理的にない、または切断されている場合だけ使います。外部DP/HDMI出力は引き続き利用できます。
+- Display 13のHDMI直結では、標準で8ビットRGB用の表示設定を使います。モニター本来のEDIDを使うには `-wex-hdmi-raw-edid` を追加します。Tiger Lakeで8ビットRGB用の設定を使うには `-wex-hdmi-rgb8` を追加します。
 - Tiger LakeのノートPCで、起動画面からmacOSに切り替わるときに内蔵eDP画面が消える場合は、`-wex-tgl-edp-keep` を試せます。起動時にファームウェアの表示モードを引き継ぐため、色深度が低いままになることがあります。引数を外すと通常どおりmacOSが色深度を選びます。
 - 内蔵画面の輝度調整には`SSDT-PNLF`を追加します。
 - GPUは自動選択するため、通常は`device-id`上書きは不要です。
@@ -147,3 +148,5 @@ eDPの起動引継ぎ・初期化の修正では、[ann0see](https://github.com/
 MiniBook Xの任意設定60 Hzのパネルタイミングには、[minibookx-ctlの表示ガイド](https://github.com/ishad0w/minibookx-ctl/blob/main/docs/guide/display.md)も参照しています。
 
 表示復帰時のIRQ再設定とGGTT復元では[jkbuha/WhateverXe](https://github.com/jkbuha/WhateverXe)を参照しました。AUX輝度制御の調査では[JulioNectar](https://github.com/JulioNectar/Hackintosh-XPS13Plus-IrisXe-Tahoe)も参照しています。VESA実装はLinux DRMのプロトコル上の事実に基づき、NootedGreenのコードはコピーしていません。
+
+HDMIの変更には、[xtadgによる8ビットRGB用EDIDの実装](https://github.com/xtadg/WhateverXe/commit/aa9ddc27197225bcf0318b5d28228dea1f1f45b5)を取り入れています。
