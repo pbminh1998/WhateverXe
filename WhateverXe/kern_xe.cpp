@@ -122,6 +122,7 @@ void endTGLBootMode(void *path) {
 #include "kern_tgl_submit_history.hpp"
 #include "kern_tgl_hang_select.hpp"
 #include "kern_tgl_recovery.hpp"
+#include "kern_jad_priority.hpp"
 #include "kern_tgl_push_wait.hpp"
 #include <kern/sched_prim.h>
 #include "kern_tgl_reset_poll.hpp"
@@ -16083,6 +16084,50 @@ uint32_t XE::wrapTGLLaneMask(void *port) {
 	return FunctionCast(wrapTGLLaneMask, callbackXE->orgTGLLaneMask)(port);
 }
 
+// Optional single-HDMI priority experiment. Do not make accelerator admission
+// depend on this extra interface. All other profiles keep the v5 policy.
+static JADPriority::Binding jadPriority;
+static TGLPushWait::NoFaultCopy jadPriorityRead;
+static bool jadPriorityRequested;
+
+static void jadPreparePriority(KernelPatcher &patcher,size_t index,mach_vm_address_t address,size_t size) {
+    jadPriority={};
+    jadPriorityRead=nullptr;
+    jadPriorityRequested=checkKernelArgument("-wex-jad-v6");
+    if (!jadPriorityRequested ||
+        !JADPriority::supports(reinterpret_cast<const uint8_t *>(address),size)) return;
+    const auto matches=[&](const char *name,size_t offset){
+        return patcher.solveSymbol<mach_vm_address_t>(index,name,address,size)==address+offset;
+    };
+    const bool valid=matches("___idvarSetParam",0x22e6a) && matches("___idvarSetParamLocked",0x22e76) &&
+        matches("___idvarGetParam",0x233f0) && matches("_sysctl__debug_intel_schedPriPreemption",0x146fc0) &&
+        matches("__ZN12IGScheduler511updateKnobsEv",0x384f8) &&
+        matches("__ZN12IGScheduler513updateCreditsEv",0x38514) &&
+        matches("__ZN12IGScheduler513updateOptionsEv",0x385e0) &&
+        matches("__ZN11IGScheduler13disableOptionEj",0x567c4);
+    patcher.clearError();
+    if (!valid) return;
+    jadPriorityRead=reinterpret_cast<TGLPushWait::NoFaultCopy>(
+        patcher.solveSymbol(KernelPatcher::KernelID,"_ml_nofault_copy"));
+    patcher.clearError();
+    if (jadPriorityRead)
+        jadPriority={address,reinterpret_cast<JADPriority::SetParam>(address+0x22e6a)};
+}
+
+static void jadFinishPriority(IOService *that,bool eligible) {
+    if (!jadPriorityRequested) return;
+    uint64_t flags {};
+    eligible=eligible && that && that==tglHost.owner && that==tglHost.startingOwner &&
+        __atomic_load_n(&jadBoard,__ATOMIC_ACQUIRE);
+    if (eligible) memcpy(&flags,reinterpret_cast<const uint8_t *>(that)+0x1190,sizeof(flags));
+    // Check the consumed v5 settings, including host scheduler 5.
+    eligible=eligible && !((flags>>33)&1) && !((flags>>31)&1) &&
+        ((flags>>23)&7)==5 && ((flags>>11)&1)==1;
+    auto outcome=JADPriority::apply(jadPriority,reinterpret_cast<uintptr_t>(that),eligible,
+                                        TGLPushImportRead{jadPriorityRead});
+    IORegistryEntry::getRegistryRoot()->setProperty("WEXJADPriority",&outcome,sizeof(outcome));
+}
+
 // JADHTH02. Qualify both native property readers and the scheduler
 // option consumer, in addition to the existing render/CSB profile checks.
 static bool jadCheckSchedulerABI(const uint8_t *image, size_t size) {
@@ -16242,6 +16287,7 @@ bool XE::wrapTGLAcceleratorStart(IOService *that, IOService *provider) {
 	tglObserveAccelerator(that, 2, false, 0, reinterpret_cast<uintptr_t>(provider));
 	SYSLOG("igfx", "TGL accelerator start entered");
 	bool result = FunctionCast(wrapTGLAcceleratorStart, callbackXE->orgTGLAcceleratorStart)(that, provider);
+	jadFinishPriority(that,result && jadPolicy==JADScheduler::Applied);
 	jadReportScheduler(that,jadPolicy,result);
 	if (result) IORegistryEntry::getRegistryRoot()->setProperty("TGLIOSurfaceCCSAtStart",
 		*reinterpret_cast<uint8_t *>(reinterpret_cast<uint8_t *>(that)+0x1474),32);
@@ -17114,6 +17160,7 @@ bool XE::installTGLCSB12(KernelPatcher &patcher,size_t index,mach_vm_address_t a
   // Check the loaded setAsyncSliceCount operand independently.
   const uint8_t expectedPSMI[]={0x81,0x88,0x50,0x20,0,0,0x80,0x10,0x80,0x10};
   jadDonor=!memcmp(reinterpret_cast<void *>(address+0x258A5),expectedPSMI,sizeof(expectedPSMI));
+  jadPreparePriority(patcher,index,address,size);
   __atomic_store_n(&jadSchedulerABI,jadDonor &&
    jadCheckSchedulerABI(reinterpret_cast<const uint8_t *>(address),size),__ATOMIC_RELEASE);
   if(auto stats=OSSerializer::forTarget(nullptr,jadSerialize)){

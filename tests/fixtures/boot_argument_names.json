@@ -152,5 +152,6 @@
   "-wex-dsi-power-test": [],
   "-wex-hdmi-raw-edid": [],
   "-wex-hdmi-rgb8": [],
+  "-wex-jad-v6": [],
   "-wex-no-edp": []
 }

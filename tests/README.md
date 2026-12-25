@@ -883,3 +883,19 @@ is the driver’s IntelAccelerator::populateAccelConfig and IGScheduler5 startup
 JAD_TGL_IMAGE optionally points to the original matching x86_64 image for
 qualification instead of synthetic input. Native dispatch, GPU jobs, service
 lifecycle, display standby and sleep require hardware validation.
+
+### Single-HDMI priority control
+
+`jad_priority` compiles the production startup decision with modeled IOKit
+and symbol lookup. It checks the single-accelerator requirement, original
+startup result, profile exclusions, missing or changed ownership and
+incomplete readback. Missing arguments must retain the earlier behavior.
+`jad_priority_native` takes the original 0.4.6 Tahoe accelerator through
+`--accelerator`. It checks the exact input digest and replays the original
+parameter setter and scheduler methods in a private x86-64 mapping with
+relocated data pointers, modeled accelerator and scheduler objects, and
+normal credit limits. Changing either input independently must leave
+parameter 32 and scheduler option 4 clear. Other options and configured
+credit limits must remain intact. Different selected slots, mismatched
+code, missing symbols and opposite readbacks exercise failure paths.
+This does not run IOKit, a live sysctl, graphics jobs or power transitions.
