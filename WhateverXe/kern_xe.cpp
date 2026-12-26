@@ -105,6 +105,7 @@ void endTGLBootMode(void *path) {
 #include "kern_tgl_start_order.hpp"
 #include "kern_donor.hpp"
 #include "kern_tgl_csb.hpp"
+#include "kern_jad_element.hpp"
 #include "kern_tgl_context_cache.hpp"
 #include "kern_tgl_gsync.hpp"
 #include "kern_tgl_rpcs.hpp"
@@ -17079,6 +17080,29 @@ bool tglCSBSerialize(void *,void *,OSSerialize *serializer) {
 }
 }
 
+// The v7 experiment extends the qualified v6 profile only. No per-event
+// logging, blocking, allocation, or extra MMIO in the interrupt path.
+static bool jadElementReady;
+static uint32_t jadElementReturned;
+static bool jadElementSerialize(void *,void *,OSSerialize *serializer) {
+ uint32_t out[] {7, __atomic_load_n(&jadElementReady,__ATOMIC_ACQUIRE) ? 1U:0U,
+                 __atomic_load_n(&jadBoard,__ATOMIC_ACQUIRE) ? 1U:0U,
+                 __atomic_load_n(&jadElementReturned,__ATOMIC_RELAXED)};
+ auto data=OSData::withBytes(out,sizeof(out));if(!data)return false;
+ const bool ok=data->serialize(serializer);data->release();return ok;
+}
+
+static bool jadRenderElement(const TGLCSBIO &io,const TGLCSB::Sample &sample,
+                             const TGLCSB::LegacyEntry &entry) {
+ return __atomic_load_n(&jadElementReady,__ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&jadBoard,__ATOMIC_ACQUIRE) && tglCSB12Enabled &&
+        io.engine==0 && io.owner && io.owner==tglHost.owner &&
+        io.streamer==tglCSBEngines[0].streamer && io.modeReg==0x229c &&
+        io.pointerReg==0x23a0 && io.entryReg==0x2370 &&
+        JADElement::proven(sample,entry,reinterpret_cast<uintptr_t>(io.streamer),
+                           TGLPushImportRead{jadPriorityRead});
+}
+
 bool XE::installTGLCSB12(KernelPatcher &patcher,size_t index,mach_vm_address_t address,size_t size) {
  KernelPatcher::RouteRequest routes[] {
   {"__ZN26IGHardwareCommandStreamer54initEP22IOGraphicsAccelerator2P10IOWorkLoopP12IGScheduler510IGHwCsType",wrapTGLCSBInit,orgTGLCSBInit},
@@ -17161,6 +17185,13 @@ bool XE::installTGLCSB12(KernelPatcher &patcher,size_t index,mach_vm_address_t a
   const uint8_t expectedPSMI[]={0x81,0x88,0x50,0x20,0,0,0x80,0x10,0x80,0x10};
   jadDonor=!memcmp(reinterpret_cast<void *>(address+0x258A5),expectedPSMI,sizeof(expectedPSMI));
   jadPreparePriority(patcher,index,address,size);
+  const bool sameElement=checkKernelArgument("-wex-jad-v7") && jadDonor &&
+   jadPriorityRead && jadPriority.base==address && jadPriority.set &&
+   JADElement::supports(reinterpret_cast<const uint8_t *>(address),size);
+  __atomic_store_n(&jadElementReady,sameElement,__ATOMIC_RELEASE);
+  if(auto stats=OSSerializer::forTarget(nullptr,jadElementSerialize)){
+   root->setProperty("WEXJADElement",stats);stats->release();
+  }
   __atomic_store_n(&jadSchedulerABI,jadDonor &&
    jadCheckSchedulerABI(reinterpret_cast<const uint8_t *>(address),size),__ATOMIC_RELEASE);
   if(auto stats=OSSerializer::forTarget(nullptr,jadSerialize)){
@@ -17221,7 +17252,13 @@ void XE::wrapTGLCSBProcess(void *streamer,uint32_t flags) {
    }
   }
   unsigned handler=4;
+  bool sameElement=false;
   switch (TGLCSB::handlerFor(event)) {
+   case TGLCSB::Handler::Invalid:
+    if (!jadRenderElement(io,sample,entry)) return false;
+    // Native ElementSwitch retires just the first work item and moves the
+    // second into its place. Keep the original 0x8010 entry unchanged.
+    sameElement=true;handler=2;break;
    case TGLCSB::Handler::IdleToActive: handler=0;break;
    case TGLCSB::Handler::NewQueue: handler=1;break;
    case TGLCSB::Handler::ElementSwitch: handler=2;break;
@@ -17245,6 +17282,7 @@ void XE::wrapTGLCSBProcess(void *streamer,uint32_t flags) {
    }
   }
   tglCSBMethods[handler](streamer,&entry);
+  if (sameElement) __atomic_fetch_add(&jadElementReturned,1U,__ATOMIC_RELAXED);
   if (record) {
    // Existing fixed history: native return and resulting banks, no MMIO/wait.
    uint64_t banks[12];tglHostBanks(io.streamer,banks);

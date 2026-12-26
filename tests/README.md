@@ -899,3 +899,26 @@ parameter 32 and scheduler option 4 clear. Other options and configured
 credit limits must remain intact. Different selected slots, mismatched
 code, missing symbols and opposite readbacks exercise failure paths.
 This does not run IOKit, a live sysctl, graphics jobs or power transitions.
+
+### JADHTH02 render element completion
+
+Require `jad_element` with `tgl_csb`, `jad_priority`, `jad_gpu_restore`,
+`jad_scheduler` and `boot_arguments`. The replay begins at head 3 and
+consumes the three indexed events for idle to context 10, context 10 to
+itself, and context 10 to idle. The middle event alone is insufficient.
+The v6 control must reject it at head 5 and leave slot 6 untouched.
+With the opt-in and two distinct live items sharing the expected context,
+dispatch the unchanged native entry once and preserve the second item.
+The generic classifier and earlier r82 rejection test remain unchanged.
+Missing evidence, stale MMIO, changed ownership, a wait or an extra
+status bit must never grant this exception.
+
+Use `jad_element_native` with the same unmodified 0.4.6 Tahoe accelerator
+input as `jad_priority_native`. Its private x86-64 replay runs the Intel
+validator, first completion store and second-item move in each bank.
+The harness substitutes OS atomics, timing, notification and accounting
+calls. It models the surrounding idle handlers and GPU data structures.
+It cannot establish the live list contents or exercise asynchronous GPU
+execution, sleep, or interrupt timing. Related observations appear in
+[issue 213](https://github.com/b00t0x/WhateverXe/issues/213) and
+[the XPS investigation](https://github.com/jkbuha/WhateverXe/commit/4a63da265f07242ceb90a024396bc2f089d21373).
